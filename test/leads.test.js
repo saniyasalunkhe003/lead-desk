@@ -189,3 +189,100 @@ test('sales manager can only see sales team leads', async () => {
     await close();
   }
 });
+
+test('duplicate lead submission creates one lead and sends one thank-you email', async () => {
+  const { db, request, close } = await startTestServer();
+
+  try {
+    const payload = {
+      name: 'Duplicate Test Lead',
+      email: 'duplicate@test.example',
+      message: 'Testing duplicate submission',
+      team: 'sales',
+      submission_id: 'submission-123',
+    };
+
+    const firstResponse = await request('/api/leads', {
+      method: 'POST',
+      body: payload,
+    });
+
+    const secondResponse = await request('/api/leads', {
+      method: 'POST',
+      body: payload,
+    });
+
+    assert.equal(firstResponse.status, 201);
+    assert.equal(secondResponse.status, 200);
+    assert.equal(secondResponse.body.duplicate, true);
+    assert.equal(secondResponse.body.id, firstResponse.body.id);
+
+    const leadCount = db.prepare(
+      'SELECT COUNT(*) AS count FROM leads WHERE submission_id = ?'
+    ).get(payload.submission_id);
+
+    const emailCount = db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM outbox
+      WHERE to_addr = ? AND subject = ?
+    `).get(payload.email, 'Thanks for your enquiry');
+
+    assert.equal(leadCount.count, 1);
+    assert.equal(emailCount.count, 1);
+  } finally {
+    await close();
+  }
+});
+
+test('notes migration copies old body values into content', () => {
+  const db = openDb(':memory:');
+
+  try {
+    const migrationsDir = join(
+      dirname(fileURLToPath(import.meta.url)),
+      '../server/migrations'
+    );
+
+    db.exec(readFileSync(
+      join(migrationsDir, '001_init.sql'),
+      'utf8'
+    ));
+
+    db.exec(readFileSync(
+      join(migrationsDir, '002_notes.sql'),
+      'utf8'
+    ));
+
+    const user = db.prepare(`
+      INSERT INTO users (name, email, role, team)
+      VALUES (?, ?, ?, ?)
+    `).run('Test User', 'migration@test.example', 'admin', 'sales');
+
+    const lead = db.prepare(`
+      INSERT INTO leads (name, email, message, team)
+      VALUES (?, ?, ?, ?)
+    `).run('Test Lead', 'lead@test.example', 'Test message', 'sales');
+
+    db.prepare(`
+      INSERT INTO notes (lead_id, author_id, body)
+      VALUES (?, ?, ?)
+    `).run(
+      Number(lead.lastInsertRowid),
+      Number(user.lastInsertRowid),
+      'My old note'
+    );
+
+    db.exec(readFileSync(
+      join(migrationsDir, '003_notes_content.sql'),
+      'utf8'
+    ));
+
+    const note = db.prepare(
+      'SELECT body, content FROM notes'
+    ).get();
+
+    assert.equal(note.content, 'My old note');
+  } finally {
+    db.close();
+  }
+});
