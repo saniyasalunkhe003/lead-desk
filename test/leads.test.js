@@ -83,7 +83,8 @@ test('dashboard stats count today leads from database', async () => {
   }
 });
 
-test('leads list returns owner name and notes count', async () => {
+
+test('leads list uses a fixed number of database queries', async () => {
   const { db, request, close } = await startTestServer();
 
   try {
@@ -99,45 +100,61 @@ test('leads list returns owner name and notes count', async () => {
 
     const userId = Number(userResult.lastInsertRowid);
 
-    const lead = db.prepare(`
-      INSERT INTO leads (name, email, message, team, owner_id)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(
-      'Performance Test Lead',
-      'performance@test.example',
-      'Testing optimized query',
-      'sales',
-      userId
-    );
+    // Create multiple leads with owners and notes.
+    for (let i = 1; i <= 5; i++) {
+      const lead = db.prepare(`
+        INSERT INTO leads (name, email, message, team, owner_id)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        `Performance Lead ${i}`,
+        `performance${i}@test.example`,
+        'Testing optimized query',
+        'sales',
+        userId
+      );
 
-    db.prepare(`
-      INSERT INTO notes (lead_id, author_id, body, content)
-      VALUES (?, ?, ?, ?)
-    `).run(
-      Number(lead.lastInsertRowid),
-      userId,
-      'First note',
-      'First note'
-    );
+      db.prepare(`
+        INSERT INTO notes (lead_id, author_id, body, content)
+        VALUES (?, ?, ?, ?)
+      `).run(
+        Number(lead.lastInsertRowid),
+        userId,
+        `Note ${i}`,
+        `Note ${i}`
+      );
+    }
+
+    // Count database statements executed during the API request.
+    const originalPrepare = db.prepare.bind(db);
+    let prepareCount = 0;
+
+    db.prepare = (sql) => {
+      prepareCount++;
+      return originalPrepare(sql);
+    };
 
     const response = await request('/api/leads', {
       userId,
     });
 
     assert.equal(response.status, 200);
+    assert.equal(response.body.length, 5);
 
-    const result = response.body.find(
-      (item) => item.id === Number(lead.lastInsertRowid)
+    assert.equal(
+      prepareCount,
+      2,
+      'Expected one user lookup and one optimized leads query'
     );
 
-    assert.ok(result);
-    assert.equal(result.owner_name, 'Sales Admin');
-    assert.equal(result.notes_count, 1);
-
+    for (const lead of response.body) {
+      assert.equal(lead.owner_name, 'Sales Admin');
+      assert.equal(lead.notes_count, 1);
+    }
   } finally {
     await close();
   }
 });
+
 test('sales manager can only see sales team leads', async () => {
   const { db, request, close } = await startTestServer();
 
