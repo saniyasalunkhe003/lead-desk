@@ -138,3 +138,54 @@ test('leads list returns owner name and notes count', async () => {
     await close();
   }
 });
+test('sales manager can only see sales team leads', async () => {
+  const { db, request, close } = await startTestServer();
+
+  try {
+    const managerResult = db.prepare(`
+      INSERT INTO users (name, email, role, team)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      'Sales Manager',
+      'manager@test.example',
+      'manager',
+      'sales'
+    );
+
+    const managerId = Number(managerResult.lastInsertRowid);
+
+    db.prepare(`
+      INSERT INTO leads (name, email, message, team)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      'Sales Team Lead',
+      'sales@test.example',
+      'Sales enquiry',
+      'sales'
+    );
+
+    db.prepare(`
+      INSERT INTO leads (name, email, message, team)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      'Accounts Team Lead',
+      'accounts@test.example',
+      'Accounts enquiry',
+      'accounts'
+    );
+
+    const response = await request('/api/leads', {
+      userId: managerId,
+    });
+
+    assert.equal(response.status, 200);
+
+    const leadNames = response.body.map((lead) => lead.name);
+
+    assert.ok(leadNames.includes('Sales Team Lead'));
+    assert.ok(!leadNames.includes('Accounts Team Lead'));
+
+  } finally {
+    await close();
+  }
+});
