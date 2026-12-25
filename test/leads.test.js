@@ -55,3 +55,30 @@ test('daily digest includes morning and late-night leads from yesterday', async 
     await close();
   }
 });
+test('dashboard stats count today leads from database', async () => {
+  const now = new Date('2026-12-25T09:00:00+05:30');
+
+  const { db, request, close } = await startTestServer({
+    clock: () => now,
+  });
+
+  try {
+    db.prepare(`
+      INSERT INTO leads (name, email, message, team, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'Today Lead',
+      'today@test.example',
+      'Test message',
+      'sales',
+      '2026-12-25T03:00:00.000Z'
+    );
+
+    const response = await request('/api/stats');
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.leadsToday, 1);
+  } finally {
+    await close();
+  }
+});
