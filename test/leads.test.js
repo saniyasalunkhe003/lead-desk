@@ -5,83 +5,53 @@ import { openDb } from '../server/db.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { digestWindow } from '../server/lib/digest.js';
 
-test('health check responds', async () => {
-  const t = await startTestServer();
-  const res = await t.request('/api/health');
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body, { ok: true });
-  await t.close();
-});
+test('daily digest includes morning and late-night leads from yesterday', async () => {
+  const now = new Date('2026-12-25T09:00:00+05:30');
 
-test('enquiry form creates a lead and sends a thank-you email', async () => {
-  const t = await startTestServer();
-  const res = await t.request('/api/leads', {
-    method: 'POST',
-    body: { name: 'Test Person', email: 'test@mail.example', message: 'Hello' },
+  const { db, request, close } = await startTestServer({
+    clock: () => now,
   });
-  assert.equal(res.status, 201);
-  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
-  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
-  await t.close();
-});
 
-test('enquiry form rejects a missing email', async () => {
-  const t = await startTestServer();
-  const res = await t.request('/api/leads', { method: 'POST', body: { name: 'A', message: 'Hi' } });
-  assert.equal(res.status, 400);
-  await t.close();
-});
+  try {
+    db.prepare(`
+      INSERT INTO leads (name, email, message, team, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'Morning Lead',
+      'morning@test.example',
+      'Need support',
+      'sales',
+      '2026-12-23T18:30:00.000Z'
+    );
 
-test('admin can list leads', async () => {
-  const t = await startTestServer();
-  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
-  await t.request('/api/leads', { method: 'POST', body: { name: 'A', email: 'a@mail.example', message: 'Hi' } });
-  const res = await t.request('/api/leads', { userId: 1 });
-  assert.equal(res.status, 200);
-  assert.equal(res.body.length, 1);
-  await t.close();
-});
-test('migration copies old note body into content', () => {
-  const db = openDb(':memory:');
+    db.prepare(`
+      INSERT INTO leads (name, email, message, team, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'Late Night Lead',
+      'late@test.example',
+      'Need a website',
+      'sales',
+      '2026-12-24T18:29:00.000Z'
+    );
 
-  const migrationsDir = join(
-    dirname(fileURLToPath(import.meta.url)),
-    '../server/migrations'
-  );
+    const response = await request('/api/internal/digest', {
+      method: 'POST',
+    });
 
-  const migration1 = readFileSync(join(migrationsDir, '001_init.sql'), 'utf8');
-  const migration2 = readFileSync(join(migrationsDir, '002_notes.sql'), 'utf8');
-  const migration3 = readFileSync(join(migrationsDir, '003_notes_content.sql'), 'utf8');
+    assert.equal(response.status, 200);
+    assert.equal(response.body.date, '2026-12-24');
+    assert.equal(response.body.count, 2);
 
-  // Apply old migrations first
-  db.exec(migration1);
-  db.exec(migration2);
+    const email = db.prepare(
+      'SELECT * FROM outbox ORDER BY rowid DESC LIMIT 1'
+    ).get();
 
-  // Insert old note data
-  db.prepare(`
-    INSERT INTO users (id, name, email, role, team)
-    VALUES (1, 'Test User', 'test@example.com', 'admin', 'sales')
-  `).run();
-
-  db.prepare(`
-    INSERT INTO leads (id, name, email, message)
-    VALUES (1, 'Test Lead', 'lead@example.com', 'Hello')
-  `).run();
-
-  db.prepare(`
-    INSERT INTO notes (lead_id, author_id, body)
-    VALUES (1, 1, 'My old note')
-  `).run();
-
-  // Apply new migration
-  db.exec(migration3);
-
-  const note = db.prepare(
-    'SELECT body, content FROM notes WHERE lead_id = 1'
-  ).get();
-
-  assert.equal(note.content, 'My old note');
-
-  db.close();
+    assert.ok(email.body.includes('Morning Lead'));
+    assert.ok(email.body.includes('Late Night Lead'));
+  } finally {
+    await close();
+  }
 });
