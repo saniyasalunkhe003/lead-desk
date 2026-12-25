@@ -82,3 +82,59 @@ test('dashboard stats count today leads from database', async () => {
     await close();
   }
 });
+
+test('leads list returns owner name and notes count', async () => {
+  const { db, request, close } = await startTestServer();
+
+  try {
+    const userResult = db.prepare(`
+      INSERT INTO users (name, email, role, team)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      'Sales Admin',
+      'admin@test.example',
+      'admin',
+      'sales'
+    );
+
+    const userId = Number(userResult.lastInsertRowid);
+
+    const lead = db.prepare(`
+      INSERT INTO leads (name, email, message, team, owner_id)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      'Performance Test Lead',
+      'performance@test.example',
+      'Testing optimized query',
+      'sales',
+      userId
+    );
+
+    db.prepare(`
+      INSERT INTO notes (lead_id, author_id, body, content)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      Number(lead.lastInsertRowid),
+      userId,
+      'First note',
+      'First note'
+    );
+
+    const response = await request('/api/leads', {
+      userId,
+    });
+
+    assert.equal(response.status, 200);
+
+    const result = response.body.find(
+      (item) => item.id === Number(lead.lastInsertRowid)
+    );
+
+    assert.ok(result);
+    assert.equal(result.owner_name, 'Sales Admin');
+    assert.equal(result.notes_count, 1);
+
+  } finally {
+    await close();
+  }
+});
